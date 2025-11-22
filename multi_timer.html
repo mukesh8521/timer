@@ -1,0 +1,302 @@
+<!-- File: multi_timer.html -->
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Multi-Phase Timer — Dark</title>
+  <link href="https://cdn.jsdelivr.net/npm/chart.js@4.4.0/dist/chart.umd.min.js" rel="preload" as="script">
+  <style>
+    :root{--bg:#0b0b0d;--card:#111214;--muted:#9aa0a6;--accent:#ffd166}
+    *{box-sizing:border-box}
+    body{margin:0;font-family:Inter,system-ui,Segoe UI,Roboto,Helvetica,Arial,sans-serif;background:var(--bg);color:#fff;min-height:100vh;padding:18px}
+    .container{max-width:1100px;margin:0 auto;display:grid;grid-template-columns:1fr;gap:16px}
+    .grid2{display:grid;grid-template-columns:1fr 380px;gap:16px}
+    .card{background:var(--card);border-radius:14px;padding:16px;box-shadow:0 6px 20px rgba(0,0,0,.6)}
+    h1{margin:0 0 12px;font-size:20px}
+    .timer{font-size:56px;text-align:center;margin:8px 0;font-weight:700}
+    .controls{display:flex;justify-content:center;gap:8px;margin:12px 0}
+    button{background:#111; border:1px solid rgba(255,255,255,.06);color:#fff;padding:8px 12px;border-radius:10px;cursor:pointer}
+    input[type=text], input[type=number]{background:#000;border:1px solid #222;color:#fff;padding:8px;border-radius:8px;outline:none}
+    label{display:block;font-size:13px;color:var(--muted);margin-bottom:6px}
+    .phase-list, .todo-list, .badges{display:flex;flex-direction:column;gap:8px}
+    .phase-item, .todo-item{display:flex;justify-content:space-between;align-items:center;padding:8px;border-radius:8px;background:#0b0b0b}
+    .phase-item small{color:var(--muted)}
+    .todo-left{display:flex;gap:8px;align-items:center}
+    .badge{background:var(--accent);color:#000;padding:8px;border-radius:8px;font-weight:600}
+    .chart-wrap{width:100%;height:260px}
+    @media(max-width:880px){.grid2{grid-template-columns:1fr}}
+  </style>
+</head>
+<body>
+  <div class="container">
+    <div class="grid2">
+      <div>
+        <div class="card">
+          <h1>Multi-Phase Timer</h1>
+          <div id="labelNow" style="text-align:center;color:var(--muted)"></div>
+          <div id="display" class="timer">0:00</div>
+
+          <div class="controls">
+            <button id="startBtn">Start</button>
+            <button id="pauseBtn">Pause</button>
+            <button id="skipBtn">Skip</button>
+          </div>
+
+          <div style="margin-top:12px">
+            <label>Add Timer Phase</label>
+            <div style="display:flex;gap:8px">
+              <input id="phaseLabel" type="text" placeholder="Label" />
+              <input id="phaseMin" type="number" placeholder="Minutes" min="1" style="width:96px" />
+              <button id="addPhase">Add</button>
+            </div>
+          </div>
+
+          <div style="margin-top:12px">
+            <label>Phases</label>
+            <div id="phases" class="phase-list"></div>
+          </div>
+        </div>
+
+        <div class="card" style="margin-top:12px">
+          <h1>Progress Graph</h1>
+          <div class="chart-wrap"><canvas id="progressChart"></canvas></div>
+        </div>
+
+        <div class="card" style="margin-top:12px">
+          <h1>Reward Badges</h1>
+          <div id="badges" class="badges"></div>
+        </div>
+      </div>
+
+      <div>
+        <div class="card">
+          <h1>To-Do List</h1>
+          <div style="display:flex;gap:8px;margin-bottom:8px">
+            <input id="todoText" type="text" placeholder="New task" />
+            <button id="addTodo">Add</button>
+          </div>
+          <div id="todos" class="todo-list"></div>
+        </div>
+
+        <div class="card" style="margin-top:12px">
+          <h1>Quick Stats</h1>
+          <div style="display:flex;flex-direction:column;gap:8px;margin-top:8px">
+            <div>Completed phases: <strong id="statCompleted">0</strong></div>
+            <div>Streak (today): <strong id="statStreak">0</strong></div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.0/dist/chart.umd.min.js"></script>
+  <script>
+    const defaultPhases = [
+      {label:'Study', minutes:45},
+      {label:'Revise', minutes:10},
+      {label:'Break', minutes:5}
+    ];
+
+    let phases = JSON.parse(localStorage.getItem('phases')) || defaultPhases;
+    let todos = JSON.parse(localStorage.getItem('todos')) || [];
+    let progressLog = JSON.parse(localStorage.getItem('progress')) || [];
+    let badges = JSON.parse(localStorage.getItem('badges')) || [];
+
+    let currentIndex = Number(localStorage.getItem('currentIndex')) || 0;
+    let timeLeft = Number(localStorage.getItem('timeLeft')) || (phases[currentIndex].minutes*60);
+    let timerInterval = null;
+    let isRunning = false;
+
+    // Elements
+    const display = document.getElementById('display');
+    const labelNow = document.getElementById('labelNow');
+    const phasesWrap = document.getElementById('phases');
+    const todosWrap = document.getElementById('todos');
+    const badgesWrap = document.getElementById('badges');
+    const statCompleted = document.getElementById('statCompleted');
+    const statStreak = document.getElementById('statStreak');
+
+    const startBtn = document.getElementById('startBtn');
+    const pauseBtn = document.getElementById('pauseBtn');
+    const skipBtn = document.getElementById('skipBtn');
+    const addPhaseBtn = document.getElementById('addPhase');
+    const addTodoBtn = document.getElementById('addTodo');
+
+    // Chart.js
+    const ctx = document.getElementById('progressChart').getContext('2d');
+    const chart = new Chart(ctx, {
+      type: 'line',
+      data: {
+        labels: progressLog.map(p=>p.time),
+        datasets: [{ label: 'Completed phases', data: progressLog.map((_,i)=>i+1), tension:0.4 }]
+      },
+      options: {responsive:true,scales:{y:{beginAtZero:true}},plugins:{legend:{display:false}}}
+    });
+
+    function saveAll(){
+      localStorage.setItem('phases', JSON.stringify(phases));
+      localStorage.setItem('todos', JSON.stringify(todos));
+      localStorage.setItem('progress', JSON.stringify(progressLog));
+      localStorage.setItem('badges', JSON.stringify(badges));
+      localStorage.setItem('currentIndex', currentIndex);
+      localStorage.setItem('timeLeft', timeLeft);
+    }
+
+    function formatTime(sec){
+      const m = Math.floor(sec/60);
+      const s = String(sec%60).padStart(2,'0');
+      return `${m}:${s}`;
+    }
+
+    function renderPhases(){
+      phasesWrap.innerHTML = '';
+      phases.forEach((p,i)=>{
+        const el = document.createElement('div');
+        el.className = 'phase-item';
+        el.innerHTML = `
+          <div>
+            <strong>${p.label}</strong>
+            <div><small>${p.minutes} min</small></div>
+          </div>
+          <div style="display:flex;gap:8px">
+            <button data-i="${i}" class="edit">Edit</button>
+            <button data-i="${i}" class="del">Del</button>
+          </div>
+        `;
+        phasesWrap.appendChild(el);
+      });
+    }
+
+    function renderTodos(){
+      todosWrap.innerHTML='';
+      todos.forEach((t,i)=>{
+        const el = document.createElement('div');
+        el.className='todo-item';
+        el.innerHTML = `
+          <div class="todo-left">
+            <input type="checkbox" data-i="${i}" ${t.done?'checked':''} />
+            <span style="${t.done?'text-decoration:line-through':''}">${t.text}</span>
+          </div>
+          <div><button data-i="${i}" class="delTodo">Del</button></div>
+        `;
+        todosWrap.appendChild(el);
+      });
+    }
+
+    function renderBadges(){
+      badgesWrap.innerHTML='';
+      badges.forEach(b=>{
+        const el=document.createElement('div');
+        el.className='badge';
+        el.textContent=b;
+        badgesWrap.appendChild(el);
+      });
+    }
+
+    function updateDisplay(){
+      display.textContent = formatTime(timeLeft);
+      labelNow.textContent = `Current: ${phases[currentIndex].label}`;
+      statCompleted.textContent = progressLog.length;
+
+      const today = new Date().toDateString();
+      const streak = progressLog.filter(p=>new Date(p.iso).toDateString()===today).length;
+      statStreak.textContent = streak;
+
+      chart.data.labels = progressLog.map(p=>p.time);
+      chart.data.datasets[0].data = progressLog.map((_,i)=>i+1);
+      chart.update();
+    }
+
+    function completePhase(){
+      const now = new Date();
+      progressLog.push({time: now.toLocaleTimeString(), iso: now.toISOString(), phase:phases[currentIndex].label});
+
+      if(progressLog.length % 3 === 0){
+        badges.push(`Badge: ${progressLog.length} phases completed`);
+      }
+
+      currentIndex = currentIndex + 1 < phases.length ? currentIndex + 1 : 0;
+      timeLeft = phases[currentIndex].minutes*60;
+
+      saveAll(); renderBadges(); updateDisplay();
+    }
+
+    function tick(){
+      if(timeLeft<=0){ completePhase(); return; }
+      timeLeft--; updateDisplay(); saveAll();
+    }
+
+    // Events
+    startBtn.addEventListener('click', ()=>{
+      if(isRunning) return;
+      isRunning=true;
+      timerInterval = setInterval(tick,1000);
+    });
+
+    pauseBtn.addEventListener('click', ()=>{
+      isRunning=false;
+      clearInterval(timerInterval);
+    });
+
+    skipBtn.addEventListener('click', ()=>{
+      clearInterval(timerInterval);
+      isRunning=false;
+      completePhase();
+    });
+
+    addPhaseBtn.addEventListener('click', ()=>{
+      const lab = document.getElementById('phaseLabel').value.trim();
+      const mins = Number(document.getElementById('phaseMin').value||0);
+      if(!lab||!mins) return alert('Enter label and minutes');
+
+      phases.push({label:lab,minutes:mins});
+      document.getElementById('phaseLabel').value='';
+      document.getElementById('phaseMin').value='';
+      renderPhases(); saveAll();
+    });
+
+    phasesWrap.addEventListener('click',(e)=>{
+      if(e.target.classList.contains('del')){
+        const i = Number(e.target.dataset.i);
+        phases.splice(i,1);
+        if(currentIndex>=phases.length) currentIndex=0;
+        renderPhases(); saveAll(); updateDisplay();
+      }
+
+      if(e.target.classList.contains('edit')){
+        const i = Number(e.target.dataset.i);
+        const newLab = prompt('New label',phases[i].label);
+        const newMin = prompt('Minutes',phases[i].minutes);
+        if(newLab) phases[i].label=newLab;
+        if(Number(newMin)) phases[i].minutes=Number(newMin);
+        renderPhases(); saveAll(); updateDisplay();
+      }
+    });
+
+    addTodoBtn.addEventListener('click', ()=>{
+      const txt = document.getElementById('todoText').value.trim();
+      if(!txt) return;
+      todos.push({text:txt,done:false});
+      document.getElementById('todoText').value='';
+      renderTodos(); saveAll();
+    });
+
+    todosWrap.addEventListener('click',(e)=>{
+      if(e.target.matches('input[type="checkbox"]')){
+        const i = Number(e.target.dataset.i);
+        todos[i].done = e.target.checked;
+        renderTodos(); saveAll();
+      }
+
+      if(e.target.classList.contains('delTodo')){
+        const i = Number(e.target.dataset.i);
+        todos.splice(i,1);
+        renderTodos(); saveAll();
+      }
+    });
+
+    renderPhases(); renderTodos(); renderBadges(); updateDisplay(); saveAll();
+  </script>
+</body>
+</html>
